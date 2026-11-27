@@ -97,7 +97,7 @@ async function listRemote(folder) {
   const out = [];
   let page = "";
   do {
-    const q = encodeURIComponent(`'${folder}' in parents and trashed=false`);
+    const q = encodeURIComponent(`'${folder}' in parents and trashed=false and mimeType != '${FOLDER_MIME}'`);
     const j = await gj(`${API}/files?q=${q}&fields=nextPageToken,files(${FIELDS})&pageSize=1000&spaces=drive${page ? "&pageToken=" + page : ""}`);
     out.push(...j.files);
     page = j.nextPageToken;
@@ -270,7 +270,100 @@ async function pass() {
     if (r.updated > (r.syncedAt || 0) || Math.max(r.lastOpened || 0, r.updated || 0) > cutoff) continue;
     await db.put({ ...r, text: null, base: null });
   }
+
+  // 6. reader-mode annotations: one small JSON sidecar per document in Markora/.annotations
+  await syncAnnotations(folder, changes);
   return changes;
+}
+
+/* ---------- annotation sidecars ---------- */
+const ANNO_FOLDER = ".annotations";
+const PRUNE_DELETED = 30 * 24 * 3600 * 1000;
+
+/** Union of two annotation lists: per annotation the newest edit wins (deletions are tombstones) */
+export function mergeAnnos(a = [], b = []) {
+  const byId = new Map();
+  for (const x of [...a, ...b]) { const cur = byId.get(x.id); if (!cur || (x.updated || 0) > (cur.updated || 0)) byId.set(x.id, x); }
+  const cutoff = Date.now() - PRUNE_DELETED;
+  return [...byId.values()].filter((x) => !(x.deleted && (x.updated || 0) < cutoff)).sort((x, y) => (x.created || 0) - (y.created || 0));
+}
+const sameItems = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
+async function annoFolder(parent, { create = true } = {}) {
+  const meta = await getMeta();
+  if (meta.annoFolderId && meta.annoParent === parent) return meta.annoFolderId;
+  const q = encodeURIComponent(`name='${ANNO_FOLDER}' and mimeType='${FOLDER_MIME}' and '${parent}' in parents and trashed=false`);
+  let id = (await gj(`${API}/files?q=${q}&fields=files(id)&spaces=drive`)).files?.[0]?.id;
+  if (!id && !create) return null;
+  if (!id) id = (await gj(`${API}/files?fields=id`, jsonBody("POST", { name: ANNO_FOLDER, mimeType: FOLDER_MIME, parents: [parent] }))).id;
+  await setMeta({ annoFolderId: id, annoParent: parent });
+  return id;
+}
+
+async function uploadJson({ remoteId, folder, name, data }) {
+  const meta = remoteId ? { name } : { name, parents: [folder], mimeType: "application/json" };
+  const b = "markora" + Math.random().toString(36).slice(2);
+  const body = `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(data)}\r\n--${b}--`;
+  const url = remoteId ? `${UPLOAD}/files/${remoteId}?uploadType=multipart&fields=id,name,version` : `${UPLOAD}/files?uploadType=multipart&fields=id,name,version`;
+  return gj(url, { method: remoteId ? "PATCH" : "POST", headers: { "Content-Type": `multipart/related; boundary=${b}` }, body });
+}
+
+async function syncAnnotations(parent, changes) {
+  const meta = await getMeta();
+  for (const rid of meta.annoTombstones || []) await trash(rid);
+  if (meta.annoTombstones?.length) await setMeta({ annoTombstones: [] });
+
+  const keys = (await db.metaKeys()).filter((k) => typeof k === "string" && k.startsWith("annos:"));
+  const local = new Map();
+  for (const k of keys) local.set(k.slice(6), await db.getMeta(k));
+  // no annotations here yet: only look for ones made on other devices, don't create the folder
+  const folder = await annoFolder(parent, { create: local.size > 0 });
+  if (!folder) return;
+  const q = encodeURIComponent(`'${folder}' in parents and trashed=false`);
+  const remote = new Map();
+  let page = "";
+  do {
+    const j = await gj(`${API}/files?q=${q}&fields=nextPageToken,files(id,name,version)&pageSize=1000&spaces=drive${page ? "&pageToken=" + page : ""}`);
+    for (const f of j.files) remote.set(f.name.replace(/\.json$/, ""), f);
+    page = j.nextPageToken;
+  } while (page);
+
+  const save = async (key, items, f) => {
+    const now = Date.now();
+    await db.setMeta("annos:" + key, { items, updated: now, syncedAt: now, remoteId: f.id, remoteVersion: f.version });
+  };
+  for (const [key, e] of local) {
+    const f = remote.get(key);
+    remote.delete(key);
+    const localChanged = (e.updated || 0) > (e.syncedAt || 0);
+    const remoteChanged = f && f.version !== e.remoteVersion;
+    if (!f) {
+      if (!(e.items || []).some((a) => !a.deleted)) continue;
+      const nf = await uploadJson({ folder, name: key + ".json", data: { doc: key, items: e.items } });
+      if ((await db.getMeta("annos:" + key))?.updated === e.updated) await save(key, e.items, nf);
+      continue;
+    }
+    if (!localChanged && !remoteChanged) continue;
+    let items = e.items || [];
+    let target = f;
+    if (remoteChanged) {
+      const theirs = JSON.parse((await download(f.id)) || "{}").items || [];
+      items = mergeAnnos(items, theirs);
+      if (!sameItems(items, theirs)) target = await uploadJson({ remoteId: f.id, name: f.name, data: { doc: key, items } });
+      if (!sameItems(items, e.items || [])) changes.push({ type: "annos", key });
+    } else {
+      target = await uploadJson({ remoteId: f.id, name: f.name, data: { doc: key, items } });
+    }
+    const cur = await db.getMeta("annos:" + key);
+    if (cur?.updated === e.updated) await save(key, items, target);
+    else await db.setMeta("annos:" + key, { ...cur, items: mergeAnnos(cur.items, items), remoteId: target.id, remoteVersion: target.version });
+  }
+  // sidecars that only exist in Drive
+  for (const [key, f] of remote) {
+    const items = JSON.parse((await download(f.id)) || "{}").items || [];
+    await save(key, items, f);
+    changes.push({ type: "annos", key });
+  }
 }
 
 let running = null, again = false;

@@ -49,6 +49,8 @@ export const db = {
   },
   getMeta: (k) => tx("meta", "readonly", (s) => s.get(k)),
   setMeta: (k, v) => tx("meta", "readwrite", (s) => s.put(v, k)),
+  delMeta: (k) => tx("meta", "readwrite", (s) => s.delete(k)),
+  metaKeys: () => tx("meta", "readonly", (s) => s.getAllKeys()),
 };
 
 // Ask the browser not to evict our storage under pressure (best effort)
