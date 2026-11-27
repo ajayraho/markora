@@ -227,7 +227,8 @@ export function createReader({ root, docEl, panel, getDoc, keyOf, rerender, onCh
      Markora does its own selection, like e-book readers: long-press a word, drag the two handles,
      and only Markora's menu appears. The selection is drawn with the CSS Highlight API. */
   let touchSel = null; // [start, end] in plain-text indices
-  const coarse = matchMedia("(pointer: coarse)");
+  // phones/tablets: primary pointer is a finger, or the device can't hover
+  const coarse = matchMedia("(pointer: coarse), (hover: none)");
   const customSel = () => on && coarse.matches;
   const handles = ["start", "end"].map((w) => {
     const h = document.createElement("div");

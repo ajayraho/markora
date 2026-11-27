@@ -8,8 +8,10 @@ const out = "dist";
 rmSync(out, { recursive: true, force: true });
 cpSync("public", out, { recursive: true });
 
+const BUILD = new Date().toISOString().slice(0, 16).replace("T", " ");
 await esbuild.build({
   entryPoints: { app: "src/main.js" },
+  define: { __BUILD__: JSON.stringify(BUILD) },
   bundle: true,
   format: "esm",
   splitting: true, // mermaid becomes lazy-loaded chunks

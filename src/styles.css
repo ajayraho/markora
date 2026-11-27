@@ -692,3 +692,4 @@ body.touch-sel.sel-probe .md { -webkit-user-select: text; user-select: text; }
 .sel-handle::after { content: ""; position: absolute; inset: -14px; } /* bigger touch target */
 body.touch-sel .md .blk > .anno-add { display: none; }
 .anno-bar.dragging { opacity: .35; pointer-events: none; }
+.lib-foot .build { display: block; margin-top: 6px; font-size: 10.5px; opacity: .7; font-variant-numeric: tabular-nums; }

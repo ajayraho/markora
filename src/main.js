@@ -1288,7 +1288,23 @@ addEventListener("keydown", (e) => {
    Install & offline
    ============================================================ */
 addEventListener("appinstalled", () => toast("Installed — Markora is now in “Open with”"));
-if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.serviceWorker.register("sw.js").catch(console.error);
+if ("serviceWorker" in navigator && location.protocol !== "file:") {
+  // When a new version has been deployed, switch to it right away instead of on the next launch.
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloading = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => {
+    if (!hadController || reloading) return;
+    reloading = true;
+    flushAll();
+    setTimeout(() => location.reload(), 150);
+  });
+  navigator.serviceWorker.register("sw.js").then((reg) => {
+    reg.update().catch(() => {});
+    document.addEventListener("visibilitychange", () => { if (!document.hidden) reg.update().catch(() => {}); });
+  }).catch(console.error);
+}
+// Which version is running (shown at the bottom of the Library)
+document.querySelector(".lib-foot")?.insertAdjacentHTML("beforeend", `<span class="build">Markora · ${__BUILD__}</span>`);
 
 /* ============================================================
    Boot
