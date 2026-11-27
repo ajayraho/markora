@@ -147,13 +147,28 @@ export function createReader({ root, docEl, panel, getDoc, keyOf, rerender, onCh
   const bar = document.createElement("div");
   bar.className = "anno-bar hidden";
   bar.innerHTML = `
-    <div class="seg"><button data-mode="highlight" title="Highlight">▮</button><button data-mode="underline" title="Underline"><u>U</u></button></div>
-    ${COLORS.map((c) => `<button class="sw c-${c}" data-color="${c}" title="${c}"></button>`).join("")}
-    <span class="sep"></span>
-    <button data-act="comment" title="Comment (C)">💬</button>
-    <button data-act="copy" title="Copy">⧉</button>`;
+    <div class="row main">
+      <div class="seg"><button data-mode="highlight" title="Highlight">▮</button><button data-mode="underline" title="Underline"><u>U</u></button></div>
+      ${COLORS.map((c) => `<button class="sw c-${c}" data-color="${c}" title="${c}"></button>`).join("")}
+      <span class="sep"></span>
+      <button data-act="comment" title="Comment (C)">💬</button>
+    </div>
+    <div class="row acts">
+      <button data-act="copy" title="Copy">Copy</button>
+      <button data-act="quote" title="Copy as a Markdown quote">Quote</button>
+      ${navigator.share ? `<button data-act="share" title="Share">Share</button>` : ""}
+      <button data-act="search" title="Search the web">Search</button>
+      <button data-act="all" title="Select the whole paragraph">Paragraph</button>
+    </div>`;
   document.body.appendChild(bar);
+  // Phones show their own copy/share menu right above a selection, so there the bar docks at the
+  // bottom of the screen instead of floating, and carries the same actions.
+  const touch = matchMedia("(pointer: coarse)");
+  const dock = () => bar.classList.toggle("docked", touch.matches);
+  dock();
+  touch.addEventListener?.("change", dock);
   bar.addEventListener("mousedown", (e) => e.preventDefault()); // keep the selection
+  bar.addEventListener("pointerdown", (e) => e.preventDefault());
   const syncBar = () => {
     bar.querySelectorAll("[data-mode]").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.mode === mode)));
     bar.querySelectorAll("[data-color]").forEach((b) => b.classList.toggle("cur", b.dataset.color === color));
@@ -164,7 +179,22 @@ export function createReader({ root, docEl, panel, getDoc, keyOf, rerender, onCh
     if (b.dataset.mode) { mode = b.dataset.mode; localStorage.setItem("markora.annoMode", mode); syncBar(); return; }
     if (b.dataset.color) { color = b.dataset.color; localStorage.setItem("markora.annoColor", color); create({ type: mode, color }); return; }
     if (b.dataset.act === "comment") create({ type: mode, color, edit: true });
-    if (b.dataset.act === "copy") { navigator.clipboard.writeText(getSelection().toString()).then(() => toast("Copied")); hideBar(); }
+    const text = (selRange?.toString() || getSelection().toString()).trim();
+    const act = b.dataset.act;
+    if (act === "copy") { navigator.clipboard.writeText(text).then(() => toast("Copied")); clearSel(); }
+    else if (act === "quote") {
+      const name = getDoc()?.name?.replace(/\.\w+$/, "");
+      navigator.clipboard.writeText(text.split("\n").map((l) => "> " + l).join("\n") + (name ? `\n>\n> — ${name}` : "")).then(() => toast("Copied as quote"));
+      clearSel();
+    }
+    else if (act === "share") navigator.share({ text }).catch(() => {});
+    else if (act === "search") { open("https://www.google.com/search?q=" + encodeURIComponent(text.slice(0, 300)), "_blank", "noopener"); clearSel(); }
+    else if (act === "all" && selRange) {
+      const blk = (selRange.startContainer.nodeType === 1 ? selRange.startContainer : selRange.startContainer.parentElement).closest(".blk") || root;
+      const r = document.createRange();
+      r.selectNodeContents(blk.querySelector("p, li, h1, h2, h3, h4, h5, h6, blockquote, td") || blk);
+      getSelection().removeAllRanges(); getSelection().addRange(r);
+    }
   });
   syncBar();
 
@@ -179,11 +209,13 @@ export function createReader({ root, docEl, panel, getDoc, keyOf, rerender, onCh
     selRange = r.cloneRange();
     const rect = r.getBoundingClientRect();
     bar.classList.remove("hidden");
+    if (bar.classList.contains("docked")) { bar.style.left = bar.style.top = ""; return; }
     const w = bar.offsetWidth, h = bar.offsetHeight;
     bar.style.left = Math.max(8, Math.min(innerWidth - w - 8, rect.left + rect.width / 2 - w / 2)) + "px";
     bar.style.top = (rect.top - h - 10 < 60 ? rect.bottom + 10 : rect.top - h - 10) + "px";
   }
   const hideBar = () => { bar.classList.add("hidden"); selRange = null; };
+  const clearSel = () => { getSelection().removeAllRanges(); hideBar(); };
   document.addEventListener("selectionchange", () => { clearTimeout(onSelect.t); onSelect.t = setTimeout(onSelect, 120); });
   addEventListener("scroll", () => { if (!bar.classList.contains("hidden")) onSelect(); }, { passive: true });
 

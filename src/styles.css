@@ -669,3 +669,16 @@ body.reader .md .blk > .anno-add::after { content: "+💬"; }
 .read-progress .pill { position: absolute; right: 14px; top: 8px; padding: 3px 9px; border-radius: 999px; background: var(--bar); border: 1px solid var(--border); color: var(--muted); font: 500 11px var(--ui-font); font-variant-numeric: tabular-nums; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); opacity: 0; transform: translateY(-3px); transition: opacity .25s, transform .25s; }
 .read-progress.show-pill .pill { opacity: 1; transform: none; }
 @media print { .read-progress { display: none; } }
+
+/* selection toolbar: main row + copy/share actions */
+.anno-bar { flex-wrap: wrap; }
+.anno-bar .row { display: flex; align-items: center; gap: 4px; }
+.anno-bar .row.acts { padding-left: 6px; margin-left: 2px; border-left: 1px solid var(--border); }
+.anno-bar .row.acts button { min-width: 0; padding: 0 8px; font: 500 12.5px var(--ui-font); color: var(--fg-2); }
+/* phones: docked at the bottom, clear of the browser's own selection menu */
+.anno-bar.docked { left: 8px !important; right: 8px; top: auto !important; bottom: calc(10px + env(safe-area-inset-bottom)); flex-direction: column; align-items: stretch; gap: 6px; padding: 8px; border-radius: 16px; }
+.anno-bar.docked .row { justify-content: space-between; }
+.anno-bar.docked .row.acts { padding: 6px 0 0; margin: 0; border-left: 0; border-top: 1px solid var(--border); justify-content: space-around; }
+.anno-bar.docked button { min-height: 36px; }
+.anno-bar.docked .sw { width: 28px; min-width: 28px; height: 28px; }
+.anno-bar.docked .row.acts button { font-size: 13.5px; padding: 0 10px; }
