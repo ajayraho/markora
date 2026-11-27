@@ -682,3 +682,13 @@ body.reader .md .blk > .anno-add::after { content: "+💬"; }
 .anno-bar.docked button { min-height: 36px; }
 .anno-bar.docked .sw { width: 28px; min-width: 28px; height: 28px; }
 .anno-bar.docked .row.acts button { font-size: 13.5px; padding: 0 10px; }
+
+/* Touch selection in Reader mode (replaces the browser's own selection + menu on phones) */
+body.touch-sel .md { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+body.touch-sel.sel-probe .md { -webkit-user-select: text; user-select: text; }
+::highlight(mk-sel) { background-color: rgba(59, 130, 246, .32); }
+.sel-handle { position: fixed; z-index: 81; width: 20px; height: 20px; margin: 2px 0 0 -10px; border-radius: 50%; background: #3b82f6; box-shadow: 0 1px 4px rgba(0,0,0,.3); touch-action: none; }
+.sel-handle::before { content: ""; position: absolute; left: 9px; top: -22px; width: 2px; height: 22px; background: #3b82f6; }
+.sel-handle::after { content: ""; position: absolute; inset: -14px; } /* bigger touch target */
+body.touch-sel .md .blk > .anno-add { display: none; }
+.anno-bar.dragging { opacity: .35; pointer-events: none; }

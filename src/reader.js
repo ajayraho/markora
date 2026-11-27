@@ -190,10 +190,10 @@ export function createReader({ root, docEl, panel, getDoc, keyOf, rerender, onCh
     else if (act === "share") navigator.share({ text }).catch(() => {});
     else if (act === "search") { open("https://www.google.com/search?q=" + encodeURIComponent(text.slice(0, 300)), "_blank", "noopener"); clearSel(); }
     else if (act === "all" && selRange) {
-      const blk = (selRange.startContainer.nodeType === 1 ? selRange.startContainer : selRange.startContainer.parentElement).closest(".blk") || root;
-      const r = document.createRange();
-      r.selectNodeContents(blk.querySelector("p, li, h1, h2, h3, h4, h5, h6, blockquote, td") || blk);
-      getSelection().removeAllRanges(); getSelection().addRange(r);
+      const el = selRange.startContainer.nodeType === 1 ? selRange.startContainer : selRange.startContainer.parentElement;
+      const block = el.closest("p, li, h1, h2, h3, h4, h5, h6, blockquote, td, th") || el.closest(".blk") || root;
+      if (touchSel) { const map = textMap(root); const [a, z] = spanOf(map, block); setTouchSel(a, z); }
+      else { const r = document.createRange(); r.selectNodeContents(block); getSelection().removeAllRanges(); getSelection().addRange(r); }
     }
   });
   syncBar();
@@ -201,12 +201,16 @@ export function createReader({ root, docEl, panel, getDoc, keyOf, rerender, onCh
   let selRange = null;
   function onSelect() {
     if (!on) return;
+    if (touchSel) return showBar(rangeOf(touchSel[0], touchSel[1]));
     const sel = getSelection();
     if (!sel.rangeCount || sel.isCollapsed) return hideBar();
     const r = sel.getRangeAt(0);
     if (!root.contains(r.commonAncestorContainer) || r.commonAncestorContainer.parentElement?.closest("textarea, input")) return hideBar();
     if (!sel.toString().trim()) return hideBar();
-    selRange = r.cloneRange();
+    showBar(r.cloneRange());
+  }
+  function showBar(r) {
+    selRange = r;
     const rect = r.getBoundingClientRect();
     bar.classList.remove("hidden");
     if (bar.classList.contains("docked")) { bar.style.left = bar.style.top = ""; return; }
@@ -214,10 +218,138 @@ export function createReader({ root, docEl, panel, getDoc, keyOf, rerender, onCh
     bar.style.left = Math.max(8, Math.min(innerWidth - w - 8, rect.left + rect.width / 2 - w / 2)) + "px";
     bar.style.top = (rect.top - h - 10 < 60 ? rect.bottom + 10 : rect.top - h - 10) + "px";
   }
-  const hideBar = () => { bar.classList.add("hidden"); selRange = null; };
+  const hideBar = () => { bar.classList.add("hidden"); selRange = null; clearTouchSel(); };
   const clearSel = () => { getSelection().removeAllRanges(); hideBar(); };
+
+  /* --- Touch selection ---------------------------------------------------------------------------
+     On phones the browser's own selection menu (Copy / Select all / Search…) and "Touch to Search"
+     sheet would cover ours, and a page can't switch them off. So in Reader mode on touch screens
+     Markora does its own selection, like e-book readers: long-press a word, drag the two handles,
+     and only Markora's menu appears. The selection is drawn with the CSS Highlight API. */
+  let touchSel = null; // [start, end] in plain-text indices
+  const coarse = matchMedia("(pointer: coarse)");
+  const customSel = () => on && coarse.matches;
+  const handles = ["start", "end"].map((w) => {
+    const h = document.createElement("div");
+    h.className = `sel-handle ${w} hidden`;
+    h.dataset.which = w;
+    document.body.appendChild(h);
+    return h;
+  });
+  const supportsHL = typeof Highlight !== "undefined" && CSS.highlights;
+
+  function rangeOf(s, e) {
+    const map = textMap(root);
+    const pt = (i, end) => {
+      for (const n of map.nodes) if (i < n.start + n.node.length || (end && i === n.start + n.node.length)) return [n.node, Math.max(0, i - n.start)];
+      const last = map.nodes.at(-1);
+      return last ? [last.node, last.node.length] : [root, 0];
+    };
+    const r = document.createRange();
+    r.setStart(...pt(s, false));
+    r.setEnd(...pt(e, true));
+    return r;
+  }
+  function spanOf(map, el) {
+    const inside = map.nodes.filter((n) => el.contains(n.node));
+    if (!inside.length) return [0, 0];
+    let a = inside[0].start, z = inside.at(-1).start + inside.at(-1).node.length;
+    while (a < z && /\s/.test(map.text[a])) a++;
+    while (z > a && /\s/.test(map.text[z - 1])) z--;
+    return [a, z];
+  }
+  function indexAt(x, y) {
+    // caret hit-testing ignores user-select:none text, so allow selection for this one query
+    document.body.classList.add("sel-probe");
+    let node = null, off = 0;
+    if (document.caretPositionFromPoint) { const p = document.caretPositionFromPoint(x, y); if (p) { node = p.offsetNode; off = p.offset; } }
+    else if (document.caretRangeFromPoint) { const r = document.caretRangeFromPoint(x, y); if (r) { node = r.startContainer; off = r.startOffset; } }
+    document.body.classList.remove("sel-probe");
+    if (!node || !root.contains(node)) return null;
+    return indexOf(textMap(root), node, off);
+  }
+  const WORD = /[\p{L}\p{N}_'’-]/u;
+  function setTouchSel(s, e) {
+    if (e < s) [s, e] = [e, s];
+    if (e === s) e = s + 1;
+    touchSel = [s, e];
+    const r = rangeOf(s, e);
+    if (supportsHL) CSS.highlights.set("mk-sel", new Highlight(r));
+    placeHandles(r);
+    showBar(r);
+  }
+  function clearTouchSel() {
+    if (!touchSel) return;
+    touchSel = null;
+    if (supportsHL) CSS.highlights.delete("mk-sel");
+    handles.forEach((h) => h.classList.add("hidden"));
+  }
+  function placeHandles(r) {
+    const rects = [...r.getClientRects()].filter((x) => x.width || x.height);
+    if (!rects.length) return;
+    const a = rects[0], z = rects.at(-1);
+    handles[0].style.left = a.left + "px"; handles[0].style.top = a.bottom + "px";
+    handles[1].style.left = z.right + "px"; handles[1].style.top = z.bottom + "px";
+    handles.forEach((h) => h.classList.remove("hidden"));
+  }
+
+  let press = null;
+  root.addEventListener("touchstart", (e) => {
+    if (!customSel() || e.touches.length !== 1 || e.target.closest("button, a.img-link, .anno-pin, input, textarea")) return;
+    const t = e.touches[0];
+    press = { x: t.clientX, y: t.clientY, moved: false, timer: setTimeout(() => {
+      press.long = true;
+      let i = indexAt(press.x, press.y);
+      if (i == null) return;
+      const text = textMap(root).text;
+      if (!WORD.test(text[i] || "") && WORD.test(text[i - 1] || "")) i--; // pressed just after a word
+      let a = i, z = i;
+      while (a > 0 && WORD.test(text[a - 1])) a--;
+      while (z < text.length && WORD.test(text[z])) z++;
+      if (z === a) return;
+      navigator.vibrate?.(8);
+      setTouchSel(a, z);
+    }, 420) };
+  }, { passive: true });
+  root.addEventListener("touchmove", (e) => {
+    if (!press) return;
+    const t = e.touches[0];
+    if (Math.hypot(t.clientX - press.x, t.clientY - press.y) > 10) { press.moved = true; clearTimeout(press.timer); }
+  }, { passive: true });
+  root.addEventListener("touchend", (e) => {
+    if (!press) return;
+    clearTimeout(press.timer);
+    if (press.long) e.preventDefault(); // no click after a long-press
+    else if (!press.moved && touchSel && !e.target.closest("[data-anno], button, a")) clearSel();
+    press = null;
+  });
+  root.addEventListener("contextmenu", (e) => { if (customSel()) e.preventDefault(); });
+
+  // dragging the handles
+  let drag = null;
+  for (const h of handles) {
+    h.addEventListener("touchstart", (e) => { e.preventDefault(); drag = h.dataset.which; bar.classList.add("dragging"); }, { passive: false });
+  }
+  addEventListener("touchmove", (e) => {
+    if (!drag || !touchSel) return;
+    e.preventDefault();
+    const t = e.touches[0];
+    const i = indexAt(t.clientX, t.clientY - 24); // aim just above the finger
+    if (i == null) return;
+    let [a, z] = touchSel;
+    if (drag === "start") a = Math.min(i, z - 1); else z = Math.max(i, a + 1);
+    touchSel = [a, z];
+    const r = rangeOf(a, z);
+    if (supportsHL) CSS.highlights.set("mk-sel", new Highlight(r));
+    placeHandles(r);
+    selRange = r;
+  }, { passive: false });
+  addEventListener("touchend", () => { if (drag) { drag = null; bar.classList.remove("dragging"); if (touchSel) setTouchSel(...touchSel); } });
+  addEventListener("scroll", () => { if (touchSel) placeHandles(rangeOf(...touchSel)); }, { passive: true });
+  const syncTouchClass = () => document.body.classList.toggle("touch-sel", customSel());
+  coarse.addEventListener?.("change", syncTouchClass);
   document.addEventListener("selectionchange", () => { clearTimeout(onSelect.t); onSelect.t = setTimeout(onSelect, 120); });
-  addEventListener("scroll", () => { if (!bar.classList.contains("hidden")) onSelect(); }, { passive: true });
+  addEventListener("scroll", () => { if (!bar.classList.contains("hidden") && !touchSel) onSelect(); }, { passive: true });
 
   async function create({ type, color: c, edit = false, range = selRange, note = null }) {
     const d = getDoc();
@@ -471,7 +603,7 @@ export function createReader({ root, docEl, panel, getDoc, keyOf, rerender, onCh
 
   return {
     isOn: () => on,
-    setOn(v) { on = v; document.body.classList.toggle("reader", on); hideBar(); if (popId) closeEditor(true); },
+    setOn(v) { on = v; document.body.classList.toggle("reader", on); syncTouchClass(); hideBar(); if (popId) closeEditor(true); },
     apply,
     relayout: layoutMargin,
   };
