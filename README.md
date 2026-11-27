@@ -51,6 +51,7 @@ Most Markdown previews look like a 2009 wiki page. The best-looking Markdown mos
 - **Diagrams**: Mermaid, lazy-loaded only when a document uses them
 - **Navigation**: a sticky outline of headings, plus reading time and word count
 - **Images**: web images, images next to the file (`./img/a.png`, after a one-time folder permission), and pasted or dropped images
+- **Reading progress**: a slim progress line under the top bar, a fading "42% · 3 min left" pill while you scroll, and each document reopens where you left off
 - **Typography**: smart quotes, and frontmatter shown collapsed
 
 </td>
@@ -59,6 +60,7 @@ Most Markdown previews look like a 2009 wiki page. The best-looking Markdown mos
 ### Writing
 - **Side-by-side editor** with live preview, scroll sync and a resizable split
 - **Edit in the preview**: double-click any block to edit its Markdown in place
+- **Reader mode** (`Alt+R`): highlight or underline text in 5 colours, comment on a selection or a whole paragraph (**+💬**), see comments as margin cards, and browse everything in a Notes panel with filters, search and *Copy notes as Markdown*. Shortcuts while text is selected: `1`–`5` colour, `U` underline, `C` comment. Annotations stay out of your `.md`: they're anchored to the quoted text, survive edits, and sync to Drive as small sidecar files
 - **Live diff tabs** (`Alt+D`): two editable columns compared as you type, IDE-style, with line and word highlights and synced scrolling. Kept in this browser only
 - **Clickable checkboxes** that write `[x]` back to the file
 - **Toolbar & shortcuts**: bold, links, lists, tables, code blocks
@@ -212,6 +214,7 @@ Notes **and the `.md` files you open from disk** sync to a **Markora** folder in
 | --- | --- |
 | New note | `Alt+N` |
 | Open file | `Ctrl+O` |
+| Reader mode | `Alt+R` |
 | New diff | `Alt+D` |
 | Toggle editor | `Ctrl+E` |
 | Save / Save as | `Ctrl+S` / `Ctrl+Shift+S` |
