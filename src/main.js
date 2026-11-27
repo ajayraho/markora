@@ -2,6 +2,7 @@ import { renderMarkdown, renderMermaid, esc, COPY_ICON, CHECK_ICON } from "./ren
 import { db, MAX_ITEMS, MAX_TEXT, requestPersistence } from "./db.js";
 import { setupEditor, ACTIONS } from "./editor.js";
 import { createDiffView } from "./diffview.js";
+import { createReader, renameAnnos } from "./reader.js";
 import { resolveImages, insertImages, setImageToast, previewImageLinks } from "./images.js";
 import { initSync, syncNow, syncSoon, syncState, onSyncChange, connect, disconnect, isConnected, fetchText, nameKey } from "./sync.js";
 import SAMPLE from "./sample.md";
@@ -155,6 +156,7 @@ els.modeBtn.addEventListener("click", () => {
   const next = order[(order.indexOf(store.get("mode", "system")) + 1) % 3];
   store.set("mode", next);
   applyTheme();
+if (store.get("reader", "0") === "1") { reader.setOn(true); $("readerBtn").setAttribute("aria-pressed", "true"); }
   toast(`Theme: ${next}`);
 });
 darkMQ.addEventListener("change", applyTheme);
@@ -288,6 +290,7 @@ $("openBtn").addEventListener("click", pickFiles);
 $("emptyOpen").addEventListener("click", pickFiles);
 $("emptyNew").addEventListener("click", () => newNote());
 $("diffBtn").addEventListener("click", () => newDiff());
+$("readerBtn").addEventListener("click", () => setReader(!reader.isOn()));
 $("sampleBtn").addEventListener("click", () => newNote(SAMPLE, "Welcome to Markora.md", { edit: false, reuse: true }));
 
 // Drag & drop anywhere
@@ -419,7 +422,7 @@ if ("launchQueue" in window) {
    ============================================================ */
 function activate(id) {
   const prev = active();
-  if (prev && prev.id !== id) { prev.scroll = scrollY; syncSoon(1500); }
+  if (prev && prev.id !== id) { prev.scroll = scrollY; savePos.flush(); syncSoon(1500); }
   if (id) db.get(id).then((r) => r && db.put({ ...r, lastOpened: Date.now() })).catch(() => {});
   activeId = id;
   renderTabs();
@@ -619,6 +622,7 @@ function startTabRename(id) {
 
 /** Rename a note, or rename a disk file in place (Chromium's FileSystemHandle.move) */
 async function renameDoc(d, raw) {
+  const oldName = d.name;
   let name = (raw || "").trim().replace(/[\\/:*?"<>|]/g, "-").replace(/\.+$/, "");
   if (!name) return false;
   if (!MD_EXT.test(name)) name += d.name.match(MD_EXT)?.[0] || ".md";
@@ -646,6 +650,7 @@ async function renameDoc(d, raw) {
   } else {
     d.name = name;
   }
+  renameAnnos(nameKey(oldName), nameKey(d.name)).catch(() => {});
   persist(d);
   if (d.id === activeId) {
     document.title = `${d.dirty ? "• " : ""}${displayName(d.name)} — Markora`;
@@ -699,6 +704,80 @@ async function newDiff() {
 }
 let shownDiffId = null;
 
+/* ---------- Reader mode: highlights, underlines and comments ---------- */
+const reader = createReader({
+  root: els.md, docEl: els.doc, panel: els.outline,
+  getDoc: () => active(),
+  keyOf: (d) => nameKey(d.name),
+  rerender: () => renderPreview(true),
+  onChange: () => syncSoon(),
+  toast,
+  panelOn: () => outlineOn,
+});
+function setReader(on) {
+  store.set("reader", on ? "1" : "0");
+  reader.setOn(on);
+  $("readerBtn").setAttribute("aria-pressed", String(on));
+  renderPreview(true);
+  syncEditorFromDoc();
+  if (on) toast("Reader mode: select text to highlight, or hover a paragraph to comment", 2600);
+}
+
+/* ---------- Reading position + progress bar ---------- */
+// Positions are per device (localStorage), keyed by document name, stored as a fraction of the
+// document so they survive small edits. The bar is a 2px line under the top bar; a small pill
+// with "42% · 3 min left" fades in while you scroll.
+const POS_KEY = "markora.pos";
+const readPos = () => { try { return JSON.parse(localStorage.getItem(POS_KEY) || "{}"); } catch { return {}; } };
+function docSpan() {
+  const top = els.doc.offsetTop, h = els.doc.offsetHeight, bar = parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--bar-h")) || 52;
+  return { start: Math.max(0, top - bar), end: Math.max(1, top + h - innerHeight) };
+}
+function readingFraction() {
+  const { start, end } = docSpan();
+  return end <= start ? 1 : Math.min(1, Math.max(0, (scrollY - start) / (end - start)));
+}
+const savePos = debounce(() => {
+  const d = active();
+  if (!d || d.kind === "diff" || els.doc.classList.contains("hidden")) return;
+  const all = readPos();
+  const f = readingFraction();
+  all[nameKey(d.name)] = { f: Math.round(f * 1000) / 1000, t: Date.now() };
+  const keys = Object.keys(all);
+  if (keys.length > 300) keys.sort((a, b) => all[a].t - all[b].t).slice(0, keys.length - 300).forEach((k) => delete all[k]);
+  try { localStorage.setItem(POS_KEY, JSON.stringify(all)); } catch {}
+}, 400);
+function savedScroll(d) {
+  const p = readPos()[nameKey(d.name)];
+  if (!p || p.f < 0.01) return 0;
+  const { start, end } = docSpan();
+  return start + p.f * (end - start);
+}
+const progress = document.createElement("div");
+progress.className = "read-progress hidden";
+progress.innerHTML = `<div class="fill"></div><span class="pill"></span>`;
+document.body.appendChild(progress);
+let pillTimer;
+function updateProgress(showPill = false) {
+  const d = active();
+  const visible = d && d.kind !== "diff" && !els.doc.classList.contains("hidden") && document.documentElement.scrollHeight > innerHeight + 40;
+  progress.classList.toggle("hidden", !visible);
+  if (!visible) return;
+  const f = readingFraction();
+  progress.firstChild.style.transform = `scaleX(${f})`;
+  if (showPill) {
+    const words = (d.text.match(/\S+/g) || []).length;
+    const left = Math.ceil((words * (1 - f)) / 230);
+    progress.lastChild.textContent = f > 0.995 ? "Finished" : `${Math.round(f * 100)}% · ${left <= 1 ? "<1" : left} min left`;
+    progress.classList.add("show-pill");
+    clearTimeout(pillTimer);
+    pillTimer = setTimeout(() => progress.classList.remove("show-pill"), 1200);
+  }
+}
+addEventListener("scroll", () => { requestAnimationFrame(() => updateProgress(true)); savePos(); }, { passive: true });
+addEventListener("resize", () => updateProgress());
+addEventListener("pagehide", () => savePos.flush());
+
 async function renderPreview(keepScroll = false) {
   if (inlineEdit) return;
   const d = active();
@@ -710,16 +789,18 @@ async function renderPreview(keepScroll = false) {
     els.layout.classList.remove("editing");
     document.title = `${displayName(d.name)} — Markora`;
     if (shownDiffId !== d.id) { const { left, right } = parseDiff(d); diffView.load(left, right); shownDiffId = d.id; }
+    updateProgress();
     return;
   }
   shownDiffId = null;
   const hasDoc = !!d;
   els.empty.classList.toggle("hidden", hasDoc);
   els.doc.classList.toggle("hidden", !hasDoc);
-  els.layout.classList.toggle("editing", hasDoc && editorOpen);
-  els.pane.classList.toggle("hidden", !(hasDoc && editorOpen));
-  els.resizer.classList.toggle("hidden", !(hasDoc && editorOpen));
-  if (!hasDoc) { document.title = "Markora"; buildOutline(); return; }
+  const editing = hasDoc && editorOpen && !reader.isOn();
+  els.layout.classList.toggle("editing", editing);
+  els.pane.classList.toggle("hidden", !editing);
+  els.resizer.classList.toggle("hidden", !editing);
+  if (!hasDoc) { document.title = "Markora"; buildOutline(); updateProgress(); return; }
   const y = keepScroll ? scrollY : d.scroll;
   document.title = `${d.dirty ? "• " : ""}${displayName(d.name)} — Markora`;
   renderMeta();
@@ -731,11 +812,20 @@ async function renderPreview(keepScroll = false) {
   const mermaidDone = renderMermaid(els.md); // cached diagrams fill synchronously → no jump while typing
   resolveImages(els.md, d, () => renderPreview(true));
   previewImageLinks(els.md);
+  await reader.apply();
   buildOutline();
   scrollTo(0, y);
   await mermaidDone;
-  if (y && !keepScroll) scrollTo(0, y);
+  reader.relayout();
+  if (!keepScroll && !d.restored) {
+    d.restored = true;
+    const sy = savedScroll(d);
+    if (sy > 0) { scrollTo(0, sy); d.scroll = sy; toast(`Resumed where you left off (${Math.round(readPos()[nameKey(d.name)].f * 100)}%)`, 1600); }
+  } else if (y && !keepScroll) scrollTo(0, y);
+  updateProgress();
 }
+
+els.md.addEventListener("load", () => { clearTimeout(els.md.relayoutT); els.md.relayoutT = setTimeout(() => reader.relayout(), 100); }, true);
 
 // Copy buttons
 /* ============================================================
@@ -771,7 +861,7 @@ els.md.addEventListener("change", (e) => {
 // clicking elsewhere, or after a few idle seconds. Changes are always kept.
 const IDLE_MS = 4000;
 els.md.addEventListener("dblclick", (e) => {
-  if (inlineEdit || e.target.closest("a, button, input, textarea, .copy")) return;
+  if (reader.isOn() || inlineEdit || e.target.closest("a, button, input, textarea, .copy")) return;
   const blk = e.target.closest(".blk");
   if (!blk) return;
   window.getSelection()?.removeAllRanges();
@@ -1045,6 +1135,7 @@ let outlineOn = store.get("outline", innerWidth > 1100 ? "1" : "0") === "1";
 let observer;
 function buildOutline() {
   observer?.disconnect();
+  if (reader.isOn()) { els.outline.classList.toggle("hidden", !outlineOn || els.doc.classList.contains("hidden")); return; } // the panel shows notes instead
   const heads = [...els.md.querySelectorAll("h1, h2, h3")];
   const show = outlineOn && !els.doc.classList.contains("hidden") && heads.length > 1;
   els.outline.classList.toggle("hidden", !show);
@@ -1141,6 +1232,8 @@ async function writeSyncedChange(d) {
 async function onRemoteChanges(changes) {
   const closedFiles = changes.filter((c) => c.type === "updated" && c.kind === "file" && !docs.some((d) => d.id === c.id));
   if (closedFiles.length) toast(`${closedFiles.length === 1 ? "A file" : closedFiles.length + " files"} you opened here changed on another device. Open from the Library to save.`, 4500);
+  const annoKeys = changes.filter((c) => c.type === "annos").map((c) => c.key);
+  if (active() && annoKeys.includes(nameKey(active().name)) && !isBusy(activeId)) renderPreview(true);
   const reset = changes.find((c) => c.type === "reset");
   if (reset) toast(`${reset.count} documents were missing from Google Drive. Uploading them again from this device.`, 4500);
   if (changes.some((c) => c.merged && docs.some((d) => d.id === c.id))) toast("Merged with edits from another device", 2500);
@@ -1179,6 +1272,7 @@ addEventListener("keydown", (e) => {
   else if (e.key === "F2" && activeId != null && !e.target.closest?.("input, textarea")) { e.preventDefault(); startTabRename(activeId); }
   else if (e.altKey && k === "n") { e.preventDefault(); newNote(); }
   else if (e.altKey && k === "d") { e.preventDefault(); newDiff(); }
+  else if (e.altKey && k === "r") { e.preventDefault(); setReader(!reader.isOn()); }
   else if (e.altKey && k === "w" && activeId != null) { e.preventDefault(); closeDoc(activeId); }
   else if (e.key === "Escape" && !els.library.classList.contains("hidden")) toggleLibrary(false);
   else if (mod && e.shiftKey && (e.key === "PageUp" || e.key === "PageDown") && activeId != null) { e.preventDefault(); moveTab(activeId, e.key === "PageUp" ? -1 : 1); }
@@ -1200,6 +1294,7 @@ if ("serviceWorker" in navigator && location.protocol !== "file:") navigator.ser
    Boot
    ============================================================ */
 applyTheme();
+if (store.get("reader", "0") === "1") { reader.setOn(true); $("readerBtn").setAttribute("aria-pressed", "true"); }
 // keep layout offsets in sync with the top bar's height (it wraps to two rows on phones)
 new ResizeObserver(([e]) => document.documentElement.style.setProperty("--bar-h", e.target.offsetHeight + "px")).observe(document.querySelector(".bar"));
 els.editBtn.setAttribute("aria-pressed", String(editorOpen));
