@@ -399,7 +399,7 @@ async function saveDoc(d = active(), { saveAs = false } = {}) {
       await persist(d, { now: true });
       syncSoon(1000);
       renderTabs(); updateEditorChrome(); renderMeta();
-      toast(`Saved to ${f.name} — edits now save to this file`);
+      toast(`Saved to ${f.name}. Ctrl+S now updates this file${isConnected() ? " and Google Drive" : ""}.`, 3500);
     } catch (e) { if (e.name !== "AbortError") toast("Save failed: " + e.message, 3000); }
   } else {
     const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(new Blob([d.text], { type: "text/markdown" })), download: suggestedName });
@@ -408,6 +408,7 @@ async function saveDoc(d = active(), { saveAs = false } = {}) {
   }
 }
 els.saveBtn.addEventListener("click", () => saveDoc());
+$("saveAsBtn").addEventListener("click", () => saveDoc(active(), { saveAs: true }));
 
 // "Open with → Markora" from the OS (File Handling API)
 if ("launchQueue" in window) {
@@ -524,6 +525,7 @@ function openTabMenu(id, x, y) {
   const items = [
     [d.pinned ? "Unpin tab" : "Pin tab", () => togglePin(id)],
     ["Rename", () => startTabRename(id), "F2"],
+    ...(d.kind === "note" ? [["Save a copy on this device…", () => { activate(id); saveDoc(d, { saveAs: true }); }, "Ctrl+Shift+S"]] : []),
     ["Move left", () => moveTab(id, -1), "Ctrl+Shift+PgUp", i === 0 || !!docs[i - 1].pinned !== !!d.pinned],
     ["Move right", () => moveTab(id, 1), "Ctrl+Shift+PgDn", i === docs.length - 1 || !!docs[i + 1].pinned !== !!d.pinned],
     null,
@@ -552,6 +554,27 @@ document.addEventListener("pointerdown", (e) => { if (!e.target.closest(".tab-me
 addEventListener("blur", closeTabMenu);
 addEventListener("resize", closeTabMenu);
 
+/* Where a document lives, for the tab tooltip. Browsers never reveal a file's full path, but a folder
+   granted for images tells us the path inside it, e.g. "interview › docs › plan.md". */
+const locCache = new Map();
+function locationOf(d) {
+  const inDrive = !!d.remoteId || (d.kind !== "diff" && isConnected() && !d.noSync);
+  if (d.kind === "diff") return `${d.name} · diff, saved in this browser`;
+  if (d.kind === "note") return inDrive ? `Google Drive › Markora › ${d.name}` : `${d.name} · saved in this browser`;
+  const cached = locCache.get(d.id);
+  if (cached === undefined && d.handle) {
+    locCache.set(d.id, null);
+    (async () => {
+      for (const dir of (await db.getMeta("folders").catch(() => null)) || []) {
+        const path = await dir.resolve(d.handle).catch(() => null);
+        if (path) { locCache.set(d.id, [dir.name, ...path].join(" › ")); renderTabs(); return; }
+      }
+    })();
+  }
+  const where = cached || `…› ${d.name}`;
+  return `${where}\nOn this device${inDrive ? " · synced to Google Drive › Markora" : ""}${d.handle && !d.needsPermission ? " · live reload on" : ""}`;
+}
+
 let tabEditing = false;
 function renderTabs() {
   if (tabEditing) return;
@@ -562,7 +585,7 @@ function renderTabs() {
     t.draggable = true;
     t.dataset.id = d.id;
     const live = d.kind === "file" && d.handle && !d.needsPermission;
-    t.title = (d.kind === "note" ? `${d.name} — note saved in browser` : live ? `${d.name} — live reload on` : d.name) + "\nDouble-click to rename (F2)";
+    t.title = locationOf(d) + "\nDouble-click to rename (F2) · right-click for more";
     const dot = live ? '<span class="live"></span>' : d.kind === "diff" ? '<span class="diff-ico">±</span>' : d.kind === "note" ? '<span class="note-dot"></span>' : "";
     t.innerHTML = d.pinned
       ? `<span class="pin" title="Pinned">${PIN_ICON}</span><span class="name"></span>${dot}`
@@ -982,7 +1005,8 @@ function updateEditorChrome() {
   els.edStatus.textContent = status;
   els.edStatus.className = "ed-status " + cls;
   els.saveBtn.textContent = d.kind === "file" ? "Save" : "Save as…";
-  els.saveBtn.title = d.kind === "file" ? "Save to disk (Ctrl+S)" : "Save as a .md file on disk (Ctrl+S)";
+  els.saveBtn.title = d.kind === "file" ? `Save to disk${isConnected() && !d.noSync ? " and Google Drive" : ""} (Ctrl+S)` : isConnected() ? "Save to Google Drive (Ctrl+S)" : "Saved in this browser (Ctrl+S)";
+  $("saveAsBtn").classList.toggle("hidden", d.kind !== "note");
   els.saveBtn.classList.toggle("primary", d.kind === "file" && d.dirty);
 }
 
@@ -990,6 +1014,7 @@ const livePreview = debounce(() => renderPreview(true), 140);
 els.editor.addEventListener("input", () => {
   const d = active();
   if (!d) return;
+  lastInput = Date.now();
   d.text = els.editor.value;
   const wasDirty = d.dirty;
   if (d.kind === "file") d.dirty = true;
@@ -997,6 +1022,7 @@ els.editor.addEventListener("input", () => {
   updateEditorChrome();
   if (wasDirty !== d.dirty) renderTabs();
   livePreview();
+  scrollLead = "editor"; scrollLeadT = Date.now();
   syncScroll();
 });
 
@@ -1019,15 +1045,72 @@ els.edTitle.addEventListener("keydown", (e) => {
   else if (e.key === "Escape") { const d = active(); if (d) els.edTitle.value = displayName(d.name); els.editor.focus(); }
 });
 
-// Scroll sync: editor → preview (proportional)
-function syncScroll() {
+/* Scroll sync, both ways. Every preview block knows where it starts in the Markdown (data-a), and a
+   hidden copy of the textarea tells us how far down the editor that offset sits (wrapping included).
+   Scrolling either side lines up the matching block on the other, interpolating inside blocks. */
+let mirror = null, mirrorKey = "", anchors = [];
+function scrollAnchors() {
   const ta = els.editor;
-  const max = ta.scrollHeight - ta.clientHeight;
-  if (max <= 0) return;
-  const ratio = ta.scrollTop / max;
-  scrollTo(0, ratio * (document.documentElement.scrollHeight - innerHeight));
+  const blocks = [...els.md.querySelectorAll(":scope > .blk")].map((b) => ({ el: b, a: +b.dataset.a }));
+  const key = ta.value.length + "|" + ta.clientWidth + "|" + blocks.map((b) => b.a).join(",") + "|" + ta.value.slice(0, 200);
+  if (key !== mirrorKey || !mirror?.isConnected) {
+    mirrorKey = key;
+    if (!mirror) { mirror = document.createElement("div"); mirror.className = "editor-mirror"; mirror.setAttribute("aria-hidden", "true"); }
+    els.pane.appendChild(mirror);
+    const cs = getComputedStyle(ta);
+    for (const k of ["fontFamily", "fontSize", "fontWeight", "lineHeight", "letterSpacing", "tabSize", "paddingTop", "paddingLeft", "paddingRight"]) mirror.style[k] = cs[k];
+    mirror.style.width = ta.clientWidth + "px";
+    const text = ta.value;
+    const frag = document.createDocumentFragment();
+    let pos = 0;
+    const marks = [];
+    for (const b of blocks) {
+      if (b.a < pos || b.a > text.length) continue;
+      frag.append(text.slice(pos, b.a));
+      const m = document.createElement("span");
+      frag.append(m);
+      marks.push({ b, m });
+      pos = b.a;
+    }
+    frag.append(text.slice(pos) + "\n");
+    mirror.replaceChildren(frag);
+    const pad = parseFloat(cs.paddingTop) || 0;
+    anchors = marks.map(({ b, m }) => ({ el: b.el, e: m.offsetTop - pad }));
+  }
+  const top = (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--bar-h")) || 52) + 24;
+  return anchors.map((x) => ({ e: x.e, p: x.el.getBoundingClientRect().top + scrollY - top }));
 }
-els.editor.addEventListener("scroll", () => requestAnimationFrame(syncScroll));
+function mapScroll(pts, from, to, y) {
+  if (pts.length < 2) return null;
+  let i = 0;
+  while (i < pts.length - 1 && pts[i + 1][from] <= y) i++;
+  const a = pts[i], z = pts[i + 1] || { e: a.e + 1, p: a.p + 1 };
+  const span = z[from] - a[from];
+  const f = span > 0 ? Math.min(1, Math.max(0, (y - a[from]) / span)) : 0;
+  return a[to] + f * (z[to] - a[to]);
+}
+let scrollLead = null, scrollLeadT = 0;
+const leading = (who) => scrollLead === who || Date.now() - scrollLeadT > 120;
+function syncScroll() {
+  if (!editorOpen || els.pane.classList.contains("hidden") || !leading("editor")) return;
+  scrollLead = "editor"; scrollLeadT = Date.now();
+  const ta = els.editor;
+  const y = mapScroll(scrollAnchors(), "e", "p", ta.scrollTop);
+  if (y == null) { const max = ta.scrollHeight - ta.clientHeight; if (max > 0) scrollTo(0, (ta.scrollTop / max) * (document.documentElement.scrollHeight - innerHeight)); return; }
+  scrollTo(0, ta.scrollTop <= 1 ? 0 : y);
+}
+function syncEditorScroll() {
+  if (!editorOpen || els.pane.classList.contains("hidden") || !leading("preview")) return;
+  scrollLead = "preview"; scrollLeadT = Date.now();
+  const ta = els.editor;
+  const y = mapScroll(scrollAnchors(), "p", "e", scrollY);
+  if (y == null) { const max = document.documentElement.scrollHeight - innerHeight; if (max > 0) ta.scrollTop = (scrollY / max) * (ta.scrollHeight - ta.clientHeight); return; }
+  ta.scrollTop = scrollY <= 1 ? 0 : y;
+}
+els.editor.addEventListener("scroll", () => requestAnimationFrame(syncScroll), { passive: true });
+addEventListener("scroll", () => requestAnimationFrame(syncEditorScroll), { passive: true });
+els.editor.addEventListener("pointerdown", () => { scrollLead = "editor"; scrollLeadT = Date.now(); });
+els.editor.addEventListener("wheel", () => { scrollLead = "editor"; scrollLeadT = Date.now(); }, { passive: true });
 
 // Resizable split
 const applyWidth = (w) => els.layout.style.setProperty("--editor-w", w + "px");
@@ -1219,7 +1302,8 @@ document.addEventListener("pointerdown", (e) => {
 });
 onSyncChange(renderSyncUI);
 
-const isBusy = (id) => pending.has(id) || (!!inlineEdit && activeId === id);
+let lastInput = 0;
+const isBusy = (id) => pending.has(id) || (!!inlineEdit && activeId === id) || (activeId === id && Date.now() - lastInput < 3000);
 
 /** A disk file was edited on another device: write it to disk if we still may, else leave it unsaved (•) */
 async function writeSyncedChange(d) {

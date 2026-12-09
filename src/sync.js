@@ -233,7 +233,7 @@ async function pass() {
 
     const remoteText = await download(f.id);
     if (!localChanged) {
-      if (await markSynced(r.id, f, remoteText, { fromRemote: true })) changes.push({ type: "updated", id: r.id, kind: r.kind });
+      if (await markSynced(r.id, f, remoteText, { fromRemote: true, expectUpdated: r.updated })) changes.push({ type: "updated", id: r.id, kind: r.kind });
       continue;
     }
 

@@ -21,7 +21,10 @@ function lineBounds(ta, from = ta.selectionStart, to = ta.selectionEnd) {
 
 /** Wrap selection with markers (toggle off if already wrapped) */
 function wrap(ta, before, after = before, placeholder = "text") {
-  const { selectionStart: s, selectionEnd: e, value: v } = ta;
+  let { selectionStart: s, selectionEnd: e, value: v } = ta;
+  // "sentence\n" → **sentence**\n : markers hug the text, not the newline/space around it
+  while (e > s && /\s/.test(v[e - 1])) e--;
+  while (s < e && /\s/.test(v[s])) s++;
   const sel = v.slice(s, e);
   if (v.slice(s - before.length, s) === before && v.slice(e, e + after.length) === after) {
     replaceRange(ta, s - before.length, e + after.length, sel, s - before.length, e - before.length);
