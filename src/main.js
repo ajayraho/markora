@@ -803,6 +803,7 @@ addEventListener("pagehide", () => savePos.flush());
 
 async function renderPreview(keepScroll = false) {
   if (inlineEdit) return;
+  if (!keepScroll) muteScrollSync(1500);
   const d = active();
   const isDiff = d?.kind === "diff";
   diffRoot.classList.toggle("hidden", !isDiff);
@@ -840,12 +841,15 @@ async function renderPreview(keepScroll = false) {
   scrollTo(0, y);
   await mermaidDone;
   reader.relayout();
+  if (!keepScroll) muteScrollSync();
   if (!keepScroll && !d.restored) {
     d.restored = true;
     const sy = savedScroll(d);
     if (sy > 0) { scrollTo(0, sy); d.scroll = sy; toast(`Resumed where you left off (${Math.round(readPos()[nameKey(d.name)].f * 100)}%)`, 1600); }
   } else if (y && !keepScroll) scrollTo(0, y);
   updateProgress();
+  // a freshly opened document: bring the editor to the same place as the preview
+  if (!keepScroll) requestAnimationFrame(() => { syncMuteUntil = 0; syncEditorScroll(true); });
 }
 
 els.md.addEventListener("load", () => { clearTimeout(els.md.relayoutT); els.md.relayoutT = setTimeout(() => reader.relayout(), 100); }, true);
@@ -984,6 +988,7 @@ function syncEditorFromDoc({ keepCursor = false } = {}) {
   if (d?.kind === "diff") return;
   if (!d || !editorOpen) return updateEditorChrome();
   if (els.editor.value !== d.text) {
+    if (!keepCursor) muteScrollSync();
     const { selectionStart: s, selectionEnd: e, scrollTop } = els.editor;
     els.editor.value = d.text;
     if (keepCursor) { els.editor.setSelectionRange(s, e); els.editor.scrollTop = scrollTop; }
@@ -1075,10 +1080,11 @@ function scrollAnchors() {
     frag.append(text.slice(pos) + "\n");
     mirror.replaceChildren(frag);
     const pad = parseFloat(cs.paddingTop) || 0;
-    anchors = marks.map(({ b, m }) => ({ el: b.el, e: m.offsetTop - pad }));
+    anchors = marks.map(({ b, m }) => ({ i: blocks.indexOf(b), e: m.offsetTop - pad }));
   }
   const top = (parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--bar-h")) || 52) + 24;
-  return anchors.map((x) => ({ e: x.e, p: x.el.getBoundingClientRect().top + scrollY - top }));
+  // preview blocks are re-created on every render, so look them up fresh (never cache the elements)
+  return anchors.filter((x) => blocks[x.i]).map((x) => ({ e: x.e, p: blocks[x.i].el.getBoundingClientRect().top + scrollY - top }));
 }
 function mapScroll(pts, from, to, y) {
   if (pts.length < 2) return null;
@@ -1091,28 +1097,37 @@ function mapScroll(pts, from, to, y) {
 }
 let scrollLead = null, scrollLeadT = 0;
 const leading = (who) => scrollLead === who || Date.now() - scrollLeadT > 120;
+// Programmatic scrolls (opening a doc, restoring a position, loading text into the editor) must not
+// be mistaken for the user scrolling, or one side yanks the other to the wrong place.
+let syncMuteUntil = 0;
+const muteScrollSync = (ms = 250) => { syncMuteUntil = Date.now() + ms; };
+const syncOff = () => !editorOpen || els.pane.classList.contains("hidden") || Date.now() < syncMuteUntil;
 function syncScroll() {
-  if (!editorOpen || els.pane.classList.contains("hidden") || !leading("editor")) return;
+  if (syncOff() || !leading("editor")) return;
   scrollLead = "editor"; scrollLeadT = Date.now();
   const ta = els.editor;
   const tMax = ta.scrollHeight - ta.clientHeight, wMax = document.documentElement.scrollHeight - innerHeight;
+  if (tMax < 4 || wMax < 4) return; // one side doesn't scroll at all: nothing to line up
+  if (ta.scrollTop <= 1) return scrollTo(0, 0);
   if (ta.scrollTop >= tMax - 2) return scrollTo(0, wMax); // both ends line up exactly
   const y = mapScroll(scrollAnchors(), "e", "p", ta.scrollTop);
   if (y == null) { const max = ta.scrollHeight - ta.clientHeight; if (max > 0) scrollTo(0, (ta.scrollTop / max) * (document.documentElement.scrollHeight - innerHeight)); return; }
   scrollTo(0, ta.scrollTop <= 1 ? 0 : Math.min(y, wMax));
 }
-function syncEditorScroll() {
-  if (!editorOpen || els.pane.classList.contains("hidden") || !leading("preview")) return;
+function syncEditorScroll(force = false) {
+  if (!force && (syncOff() || !leading("preview"))) return;
   scrollLead = "preview"; scrollLeadT = Date.now();
   const ta = els.editor;
-  const wMax = document.documentElement.scrollHeight - innerHeight;
-  if (scrollY >= wMax - 2) { ta.scrollTop = ta.scrollHeight; return; }
+  const wMax = document.documentElement.scrollHeight - innerHeight, tMax = ta.scrollHeight - ta.clientHeight;
+  if (tMax < 4 || wMax < 4) return;
+  if (scrollY <= 1) { ta.scrollTop = 0; return; }
+  if (scrollY >= wMax - 2) { ta.scrollTop = tMax; return; }
   const y = mapScroll(scrollAnchors(), "p", "e", scrollY);
   if (y == null) { const max = document.documentElement.scrollHeight - innerHeight; if (max > 0) ta.scrollTop = (scrollY / max) * (ta.scrollHeight - ta.clientHeight); return; }
   ta.scrollTop = scrollY <= 1 ? 0 : Math.min(y, ta.scrollHeight - ta.clientHeight);
 }
-els.editor.addEventListener("scroll", () => requestAnimationFrame(syncScroll), { passive: true });
-addEventListener("scroll", () => requestAnimationFrame(syncEditorScroll), { passive: true });
+els.editor.addEventListener("scroll", () => requestAnimationFrame(() => syncScroll()), { passive: true });
+addEventListener("scroll", () => requestAnimationFrame(() => syncEditorScroll()), { passive: true });
 els.editor.addEventListener("pointerdown", () => { scrollLead = "editor"; scrollLeadT = Date.now(); });
 els.editor.addEventListener("wheel", () => { scrollLead = "editor"; scrollLeadT = Date.now(); }, { passive: true });
 
