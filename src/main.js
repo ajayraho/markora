@@ -1246,7 +1246,10 @@ function buildOutline() {
   observer = new IntersectionObserver((entries) => {
     for (const en of entries) if (en.isIntersecting) {
       els.outline.querySelectorAll("a.active").forEach((x) => x.classList.remove("active"));
-      links.get(en.target)?.classList.add("active");
+      const a = links.get(en.target);
+      a?.classList.add("active");
+      // keep the current heading visible inside a long outline
+      if (a) { const o = els.outline, top = a.getBoundingClientRect().top - o.getBoundingClientRect().top + o.scrollTop; if (top < o.scrollTop + 40 || top > o.scrollTop + o.clientHeight - 60) o.scrollTo({ top: top - o.clientHeight / 3, behavior: "smooth" }); }
     }
   }, { rootMargin: "-60px 0px -70% 0px" });
   heads.forEach((h) => observer.observe(h));
