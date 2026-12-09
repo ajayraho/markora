@@ -693,4 +693,6 @@ body.touch-sel.sel-probe .md { -webkit-user-select: text; user-select: text; }
 body.touch-sel .md .blk > .anno-add { display: none; }
 .anno-bar.dragging { opacity: .35; pointer-events: none; }
 .lib-foot .build { display: block; margin-top: 6px; font-size: 10.5px; opacity: .7; font-variant-numeric: tabular-nums; }
-.editor-mirror { position: absolute; top: 0; left: 0; z-index: -1; visibility: hidden; pointer-events: none; white-space: pre-wrap; overflow-wrap: break-word; word-wrap: break-word; }
+.editor-mirror { position: fixed; top: 0; left: 0; z-index: -1; max-height: none; overflow: visible; contain: layout; visibility: hidden; pointer-events: none; white-space: pre-wrap; overflow-wrap: break-word; word-wrap: break-word; }
+/* the app never scrolls sideways (wide code/tables scroll inside their own boxes) */
+html { overflow-x: clip; }

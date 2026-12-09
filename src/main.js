@@ -1095,17 +1095,21 @@ function syncScroll() {
   if (!editorOpen || els.pane.classList.contains("hidden") || !leading("editor")) return;
   scrollLead = "editor"; scrollLeadT = Date.now();
   const ta = els.editor;
+  const tMax = ta.scrollHeight - ta.clientHeight, wMax = document.documentElement.scrollHeight - innerHeight;
+  if (ta.scrollTop >= tMax - 2) return scrollTo(0, wMax); // both ends line up exactly
   const y = mapScroll(scrollAnchors(), "e", "p", ta.scrollTop);
   if (y == null) { const max = ta.scrollHeight - ta.clientHeight; if (max > 0) scrollTo(0, (ta.scrollTop / max) * (document.documentElement.scrollHeight - innerHeight)); return; }
-  scrollTo(0, ta.scrollTop <= 1 ? 0 : y);
+  scrollTo(0, ta.scrollTop <= 1 ? 0 : Math.min(y, wMax));
 }
 function syncEditorScroll() {
   if (!editorOpen || els.pane.classList.contains("hidden") || !leading("preview")) return;
   scrollLead = "preview"; scrollLeadT = Date.now();
   const ta = els.editor;
+  const wMax = document.documentElement.scrollHeight - innerHeight;
+  if (scrollY >= wMax - 2) { ta.scrollTop = ta.scrollHeight; return; }
   const y = mapScroll(scrollAnchors(), "p", "e", scrollY);
   if (y == null) { const max = document.documentElement.scrollHeight - innerHeight; if (max > 0) ta.scrollTop = (scrollY / max) * (ta.scrollHeight - ta.clientHeight); return; }
-  ta.scrollTop = scrollY <= 1 ? 0 : y;
+  ta.scrollTop = scrollY <= 1 ? 0 : Math.min(y, ta.scrollHeight - ta.clientHeight);
 }
 els.editor.addEventListener("scroll", () => requestAnimationFrame(syncScroll), { passive: true });
 addEventListener("scroll", () => requestAnimationFrame(syncEditorScroll), { passive: true });
